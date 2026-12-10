@@ -46,13 +46,13 @@ esphome/
       tfled_font.h
 ```
 
-or point ESPHome at the repository:
+or install it straight from this repository:
 
 ```yaml
 external_components:
   - source:
-      type: local
-      path: /path/to/LED/esphome/components
+      type: git
+      url: https://github.com/twink0r/tfled-esphome
     components: [tfled]
 ```
 
