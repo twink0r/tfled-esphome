@@ -46,7 +46,7 @@ esphome/
       tfled_font.h
 ```
 
-or install it straight from this repository:
+or install it from GitHub (the component lives in its own repository):
 
 ```yaml
 external_components:
@@ -140,6 +140,63 @@ The component has no font file: it renders the text with the public-domain 8x8 I
 program image is built exactly like `tfled/image.py` does (file header, program header, one text
 item, three plane-major bit planes), so the output is byte for byte the same as the Python
 tool's — `tests/test_esphome_component.py` checks that.
+
+## A small network API for the desktop app
+
+The panel can also be driven over the network. **No custom server code is needed** — every
+endpoint is a plain ESPHome entity, so the ESP32 keeps its stock `web_server`:
+
+| endpoint | does |
+|----------|------|
+| `GET /text_sensor/sign_status` | the decoded device block (JSON) |
+| `POST /text/sign_message/set?value=HELLO` | show a message on the panel |
+| `POST /number/sign_brightness/set?value=15` | set the brightness level |
+| `POST /button/sign_refresh/press` | read the device block again |
+
+```yaml
+web_server:
+  port: 8123
+  version: 3
+
+mdns:
+  services:
+    - service: _tfled          # the device shows up as _tfled._tcp.local
+      protocol: _tcp
+      port: 8123
+      txt:
+        api: "1"
+        model: "0x9006"
+
+text:
+  - platform: template
+    id: sign_message
+    name: "LED Sign Message"
+    mode: text
+    optimistic: true
+    set_action:
+      - tfled.send_text:
+          text: !lambda "return x;"
+          effect: scroll-left
+          color: "255,0,0"
+          speed: 10
+          tfled_id: sign
+
+number:
+  - platform: template
+    id: sign_brightness
+    name: "LED Sign Brightness"
+    min_value: 0
+    max_value: 255
+    step: 1
+    set_action:
+      - tfled.set_brightness:
+          value: !lambda "return (int) x;"
+          tfled_id: sign
+```
+
+More endpoints can be added the same way: a `text` entity for the date, one `number` entity
+per schedule window, a `button` for "clear the screen".
+
 
 ## Notes and limits
 

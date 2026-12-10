@@ -559,5 +559,36 @@ void TFLedLight::write_state(light::LightState *state) {
 
 void TFLedStatusSensor::dump_config() { ESP_LOGCONFIG(TAG, "TF-Led status:"); }
 
+// ---------- the API entities ----------
+
+void TFLedMessageText::control(const std::string &value) {
+  auto parent = this->parent_;
+  if (parent == nullptr)
+    return;
+  const uint8_t effect = this->effect_;
+  const uint8_t align = this->align_;
+  const uint8_t speed = this->speed_;
+  const uint8_t red = this->red_;
+  const uint8_t green = this->green_;
+  const uint8_t blue = this->blue_;
+  parent->enqueue([parent, value, effect, red, green, blue, align, speed]() {
+    parent->send_text(value, effect, red, green, blue, align, speed, 0);
+  });
+  this->publish_state(value);
+}
+
+void TFLedBrightnessNumber::control(float value) {
+  auto parent = this->parent_;
+  if (parent == nullptr)
+    return;
+  if (value < 0.0f)
+    value = 0.0f;
+  if (value > 255.0f)
+    value = 255.0f;
+  const uint8_t level = (uint8_t) (value + 0.5f);
+  parent->enqueue([parent, level]() { parent->set_brightness(level, -1, {}); });
+  this->publish_state(value);
+}
+
 }  // namespace tfled
 }  // namespace esphome

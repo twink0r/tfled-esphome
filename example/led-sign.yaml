@@ -5,7 +5,7 @@
 # pin 2), GND -> DB9 pin 5.  A bare ESP32 is 3.3 V TTL; the DB9 is RS232, so a level shifter
 # (MAX232 / SN75176) is needed unless the controller already accepts TTL on those pins.
 #
-# Secrets: copy secrets.yaml.example to secrets.yaml (next to this file) and fill it in.
+# Secrets: copy secrets.yaml.example to secrets.yaml and fill it in.
 
 substitutions:
   device_name: led-sign
@@ -62,6 +62,50 @@ text_sensor:
     name: "LED Sign Status"
     tfled_id: sign
 
+# --- network API for the desktop app -------------------------------------------
+#
+# The panel can be driven over HTTP: every endpoint below is plain ESPHome, no custom
+# server code.  The desktop app talks to this, the sign itself stays on the RS232 line.
+#
+#   GET  /text_sensor/sign_status            -> the decoded device block (JSON)
+#   POST /text/sign_message/set?value=HELLO  -> show a message (scroll-left, red)
+#   POST /number/sign_brightness/set?value=15-> set the brightness level
+#   POST /button/sign_refresh/press          -> read the device block again
+#
+# mDNS announces the device as _tfled._tcp.local (port 8123).
+
+web_server:
+  port: 8123
+  version: 3
+
+mdns:
+  services:
+    - service: _tfled
+      protocol: _tcp
+      port: 8123
+      txt:
+        api: "1"
+        model: "0x9006"
+
+text:
+  - platform: tfled
+    id: sign_message
+    name: "LED Sign Message"
+    mode: text
+    effect: scroll-left
+    color: "255,0,0"
+    speed: 10
+    tfled_id: sign
+
+number:
+  - platform: tfled
+    id: sign_brightness
+    name: "LED Sign Brightness"
+    min_value: 0
+    max_value: 255
+    step: 1
+    tfled_id: sign
+
 button:
   - platform: template
     id: show_hello
@@ -95,6 +139,13 @@ button:
   - platform: template
     id: read_status
     name: "Read status"
+    on_press:
+      - tfled.get_status:
+          tfled_id: sign
+
+  - platform: template
+    id: sign_refresh
+    name: "Refresh panel status"
     on_press:
       - tfled.get_status:
           tfled_id: sign

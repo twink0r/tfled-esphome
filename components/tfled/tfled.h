@@ -23,6 +23,8 @@
 #include "esphome/components/uart/uart.h"
 #include "esphome/components/light/light_output.h"
 #include "esphome/components/text_sensor/text_sensor.h"
+#include "esphome/components/text/text.h"
+#include "esphome/components/number/number.h"
 
 #include <functional>
 #include <random>
@@ -282,6 +284,39 @@ class TFLedStatusSensor : public text_sensor::TextSensor, public Component, publ
       parent->set_status_sensor(this);
   }
   void dump_config() override;
+};
+
+// ---------- the API entities ----------
+//
+// The text and number entities are what the network API (ESPHome's web_server) drives:
+// POST /text/<message>/set?value=... shows a message, POST /number/<brightness>/set?value=...
+// sets the brightness level.  Both are plain ESPHome entities, no custom server code.
+
+class TFLedMessageText : public text::Text, public Parented<TFLedComponent> {
+ public:
+  void set_effect(uint8_t effect) { this->effect_ = effect; }
+  void set_align(uint8_t align) { this->align_ = align; }
+  void set_speed(uint8_t speed) { this->speed_ = speed; }
+  void set_color(uint8_t red, uint8_t green, uint8_t blue) {
+    this->red_ = red;
+    this->green_ = green;
+    this->blue_ = blue;
+  }
+
+ protected:
+  void control(const std::string &value) override;
+
+  uint8_t effect_{TFLED_EFFECT_STAY};
+  uint8_t align_{TFLED_ALIGN_CENTER};
+  uint8_t speed_{1};
+  uint8_t red_{255};
+  uint8_t green_{0};
+  uint8_t blue_{0};
+};
+
+class TFLedBrightnessNumber : public number::Number, public Parented<TFLedComponent> {
+ protected:
+  void control(float value) override;
 };
 
 }  // namespace tfled
