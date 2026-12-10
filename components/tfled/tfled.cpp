@@ -195,7 +195,7 @@ bool TFLedComponent::send_and_wait(const std::vector<uint8_t> &packet, std::vect
   }
   const uint16_t total = (uint16_t) (header[0] | (header[1] << 8));
   if (total < 12 || total > 1024) {
-    ESP_LOGW(TAG, "bad reply length %u", total);
+    ESP_LOGW(TAG, "bad reply length %u", (unsigned) total);
     return false;
   }
 
@@ -211,26 +211,26 @@ bool TFLedComponent::send_and_wait(const std::vector<uint8_t> &packet, std::vect
       yield();
   }
   if (got < total) {
-    ESP_LOGW(TAG, "timeout reading the reply body (%u/%u)", got, total);
+    ESP_LOGW(TAG, "timeout reading the reply body (%u/%u)", (unsigned) got, (unsigned) total);
     return false;
   }
   if (buf[2] != 0x0A && buf[2] != 0xFA) {
-    ESP_LOGW(TAG, "bad reply header byte 2 = 0x%02x", buf[2]);
+    ESP_LOGW(TAG, "bad reply header byte 2 = 0x%02x", (unsigned) buf[2]);
     return false;
   }
   if (buf[3] != 0) {
-    ESP_LOGW(TAG, "bad reply header byte 3 = %u", buf[3]);
+    ESP_LOGW(TAG, "bad reply header byte 3 = %u", (unsigned) buf[3]);
     return false;
   }
   const uint16_t calc = sum16(buf.data(), total - 2);
   const uint16_t stored = (uint16_t) (buf[total - 2] | (buf[total - 1] << 8));
   if (calc != stored) {
-    ESP_LOGW(TAG, "bad reply checksum (calc 0x%04x, stored 0x%04x)", calc, stored);
+    ESP_LOGW(TAG, "bad reply checksum (calc 0x%04x, stored 0x%04x)", (unsigned) calc, (unsigned) stored);
     return false;
   }
   const uint8_t status = buf[4];
   if (status != 0) {
-    ESP_LOGW(TAG, "the device answered with status %u", status);
+    ESP_LOGW(TAG, "the device answered with status %u", (unsigned) status);
     return false;
   }
   if (reply != nullptr && total > 12) {
@@ -265,7 +265,7 @@ bool TFLedComponent::read_device_block(std::vector<uint8_t> *block) {
   if (!this->call(0x21, {}, 0, 0, -1, &reply, 1000))
     return false;
   if (reply.size() < 0x70) {
-    ESP_LOGW(TAG, "the device block is only %u bytes", reply.size());
+    ESP_LOGW(TAG, "the device block is only %u bytes", (unsigned) reply.size());
     return false;
   }
   if (block != nullptr)
@@ -351,7 +351,7 @@ bool TFLedComponent::set_brightness(uint8_t value, int mode, const std::vector<T
   if (!this->read_device_block(&blk))
     return false;
   if (blk.size() != 0x70) {
-    ESP_LOGW(TAG, "the device block has %u bytes, expected 112", blk.size());
+    ESP_LOGW(TAG, "the device block has %u bytes, expected 112", (unsigned) blk.size());
     return false;
   }
   blk[0x50] = value;
@@ -373,7 +373,7 @@ bool TFLedComponent::set_brightness(uint8_t value, int mode, const std::vector<T
   }
   // The panel needs a moment to apply the new level.
   this->busy_until_ = millis() + 1500;
-  ESP_LOGI(TAG, "brightness set to %u (mode %d)", value, mode);
+  ESP_LOGI(TAG, "brightness set to %u (mode %d)", (unsigned) value, mode);
   return true;
 }
 
@@ -397,7 +397,8 @@ bool TFLedComponent::set_schedule(uint8_t state, uint8_t mode, uint16_t start_mi
     ESP_LOGW(TAG, "the schedule write failed");
     return false;
   }
-  ESP_LOGI(TAG, "schedule written: state=%u mode=%u %u..%u", state, mode, start_min, end_min);
+  ESP_LOGI(TAG, "schedule written: state=%u mode=%u %u..%u", (unsigned) state, (unsigned) mode,
+             (unsigned) start_min, (unsigned) end_min);
   return true;
 }
 
@@ -411,7 +412,7 @@ bool TFLedComponent::set_date(uint32_t days_since_epoch) {
     ESP_LOGW(TAG, "the date write failed");
     return false;
   }
-  ESP_LOGI(TAG, "date set to %u days since 1970-01-01", days_since_epoch);
+  ESP_LOGI(TAG, "date set to %lu days since 1970-01-01", (unsigned long) days_since_epoch);
   return true;
 }
 
@@ -445,7 +446,7 @@ bool TFLedComponent::send_image(const std::vector<uint8_t> &image, uint32_t max_
     memcpy(&payload[4], &image[off], n);
     // The data frames carry the device word as address.
     if (!this->call(0x13, payload, 0, 0, this->device_word_, nullptr, 1000)) {
-      ESP_LOGW(TAG, "the data block at offset %u failed", off);
+      ESP_LOGW(TAG, "the data block at offset %u failed", (unsigned) off);
       ok = false;
       break;
     }
@@ -465,7 +466,7 @@ bool TFLedComponent::send_image(const std::vector<uint8_t> &image, uint32_t max_
     ESP_LOGW(TAG, "the upload did not finish (cmd 0x15 failed)");
     return false;
   }
-  ESP_LOGI(TAG, "uploaded %u bytes in %u byte chunks", image.size(), chunk);
+  ESP_LOGI(TAG, "uploaded %lu bytes in %lu byte chunks", (unsigned long) image.size(), (unsigned long) chunk);
   return ok;
 }
 
@@ -506,14 +507,15 @@ void TFLedComponent::publish_status(const TFLedStatus &status) {
 }
 
 void TFLedComponent::setup() {
-  ESP_LOGI(TAG, "starting, address %u", this->device_addr_);
+  ESP_LOGI(TAG, "starting, address %u", (unsigned) this->device_addr_);
   if (this->ping()) {
     this->connected_ = true;
-    ESP_LOGI(TAG, "model 0x%04x, firmware %s", this->model_, this->firmware_.c_str());
+    ESP_LOGI(TAG, "model 0x%04x, firmware %s", (unsigned) this->model_, this->firmware_.c_str());
   }
   TFLedStatus status;
   if (this->read_status(&status)) {
-    ESP_LOGI(TAG, "panel %ux%u, word %u, ip %s", status.width, status.height, status.word, status.ip.c_str());
+    ESP_LOGI(TAG, "panel %ux%u, word %u, ip %s", (unsigned) status.width, (unsigned) status.height,
+             (unsigned) status.word, status.ip.c_str());
     this->publish_status(status);
   }
 }
@@ -530,9 +532,9 @@ void TFLedComponent::loop() { this->process_jobs(); }
 
 void TFLedComponent::dump_config() {
   ESP_LOGCONFIG(TAG, "TF-M3U / TF-M6UR:");
-  ESP_LOGCONFIG(TAG, "  address: %u", this->device_addr_);
-  ESP_LOGCONFIG(TAG, "  panel: %ux%u", this->width_, this->height_);
-  ESP_LOGCONFIG(TAG, "  model: 0x%04x", this->model_);
+  ESP_LOGCONFIG(TAG, "  address: %u", (unsigned) this->device_addr_);
+  ESP_LOGCONFIG(TAG, "  panel: %ux%u", (unsigned) this->width_, (unsigned) this->height_);
+  ESP_LOGCONFIG(TAG, "  model: 0x%04x", (unsigned) this->model_);
   ESP_LOGCONFIG(TAG, "  firmware: %s", this->firmware_.c_str());
 }
 
