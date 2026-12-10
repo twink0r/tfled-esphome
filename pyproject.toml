@@ -1,0 +1,12 @@
+[project]
+name = "tfled-esphome"
+version = "0.1.0"
+description = "ESPHome external component for the PowerLed TF-M3U / TF-M6UR LED sign controllers"
+requires-python = ">=3.10"
+dependencies = []
+
+[project.optional-dependencies]
+dev = ["pytest"]
+
+[tool.setuptools]
+packages = []

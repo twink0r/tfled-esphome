@@ -1,0 +1,100 @@
+# ESPHome firmware for the TF-M3U / TF-M6UR sign controller.
+#
+# The sign sits on the RS232 line (DB9).  The ESP32 UART runs at 57600 8N1, the same as the
+# FTDI adapter the Mac uses.  Wire ESP32 TX -> sign RX (DB9 pin 3), ESP32 RX <- sign TX (DB9
+# pin 2), GND -> DB9 pin 5.  A bare ESP32 is 3.3 V TTL; the DB9 is RS232, so a level shifter
+# (MAX232 / SN75176) is needed unless the controller already accepts TTL on those pins.
+#
+# Secrets: copy secrets.yaml.example to secrets.yaml (next to this file) and fill it in.
+
+substitutions:
+  device_name: led-sign
+  uart_tx_pin: GPIO17   # to the sign's RX
+  uart_rx_pin: GPIO16   # from the sign's TX
+
+esphome:
+  name: ${device_name}
+  friendly_name: LED Sign
+
+esp32:
+  board: esp32dev
+  framework:
+    type: esp-idf
+
+external_components:
+  - source:
+      type: git
+      url: https://github.com/twink0r/tfled-esphome
+    components: [tfled]
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+
+api:
+  encryption:
+    key: !secret api_key
+
+ota:
+  - platform: esphome
+    password: !secret ota_password
+
+uart:
+  id: sign_uart
+  tx_pin: ${uart_tx_pin}
+  rx_pin: ${uart_rx_pin}
+  baud_rate: 57600
+
+tfled:
+  id: sign
+  address: 1
+  update_interval: 60s
+
+light:
+  - platform: tfled
+    id: sign_light
+    name: "LED Sign"
+    tfled_id: sign
+
+text_sensor:
+  - platform: tfled
+    id: sign_status
+    name: "LED Sign Status"
+    tfled_id: sign
+
+button:
+  - platform: template
+    id: show_hello
+    name: "Show hello"
+    on_press:
+      - tfled.send_text:
+          text: "HELLO"
+          effect: scroll-left
+          color: "255,0,0"
+          speed: 10
+          tfled_id: sign
+
+  - platform: template
+    id: show_stay
+    name: "Show stay"
+    on_press:
+      - tfled.send_text:
+          text: "OPEN"
+          effect: stay
+          color: "0,255,0"
+          tfled_id: sign
+
+  - platform: template
+    id: set_brightness
+    name: "Brightness 15"
+    on_press:
+      - tfled.set_brightness:
+          value: 15
+          tfled_id: sign
+
+  - platform: template
+    id: read_status
+    name: "Read status"
+    on_press:
+      - tfled.get_status:
+          tfled_id: sign
