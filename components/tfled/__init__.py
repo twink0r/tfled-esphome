@@ -3,7 +3,8 @@
 The wire protocol comes from the reverse engineering of PowerLed.exe and was verified on the
 panel with the Python tool of the same repo (tfled/protocol.py, tfled/device.py, tfled/config.py).
 
-Services (all of them queue the work, so the call returns at once):
+Services (all of them queue the work, so the call returns at once; the panel is talked to
+in the main loop, one frame per loop):
 
     tfled.send_text     text, effect, color, align, speed, size
     tfled.send_image    a device program image (the format tfled/image.py writes)
@@ -12,13 +13,17 @@ Services (all of them queue the work, so the call returns at once):
     tfled.set_schedule    state, mode, start_min, end_min, windows
     tfled.set_date        days or date
     tfled.get_status      read the device block and publish it to the status sensor
+
+A message is at most 128 characters long and its scale is clamped to what fits into the
+panel, so the memory a message needs stays small.
 """
 
 import esphome.codegen as cg
 import esphome.config_validation as cv
 from esphome import automation
+from esphome.components import time
 from esphome.components import uart
-from esphome.const import CONF_ID
+from esphome.const import CONF_ID, PLATFORM_ESP32
 
 CODEOWNERS = ["@akarl"]
 DEPENDENCIES = ["uart"]
@@ -42,11 +47,12 @@ CONF_START_MIN = "start_min"
 CONF_END_MIN = "end_min"
 CONF_DAYS = "days"
 CONF_DATE = "date"
+CONF_TIME_ID = "time_id"
 
 tfled_ns = cg.esphome_ns.namespace("tfled")
 
 TFLedComponent = tfled_ns.class_(
-    "TFLedComponent", cg.Component, cg.PollingComponent, uart.UARTDevice
+    "TFLedComponent", cg.PollingComponent, uart.UARTDevice
 )
 TFLedSendTextAction = tfled_ns.class_("TFLedSendTextAction", automation.Action)
 TFLedSendImageAction = tfled_ns.class_("TFLedSendImageAction", automation.Action)
@@ -78,16 +84,22 @@ CONFIG_SCHEMA = cv.All(
         {
             cv.GenerateID(): cv.declare_id(TFLedComponent),
             cv.Optional(CONF_ADDRESS, default=1): cv.int_range(min=1, max=255),
+            # The clock the date of the panel is taken from (optional).
+            cv.Optional(CONF_TIME_ID): cv.use_id(time.RealTimeClock),
         }
     )
     .extend(cv.polling_component_schema("60s"))
     .extend(uart.UART_DEVICE_SCHEMA),
+    # Rendering a message needs more memory than an ESP8266 has (about 40 kB of free heap).
+    cv.only_on([PLATFORM_ESP32]),
 )
 
 
 async def to_code(config):
     var = await uart.new_uart_component(config)
     cg.add(var.set_device_addr(config[CONF_ADDRESS]))
+    if CONF_TIME_ID in config:
+        await cg.add_variable(var.set_time_id, config[CONF_TIME_ID])
 
 
 SEND_TEXT_SCHEMA = cv.Schema(
@@ -98,7 +110,7 @@ SEND_TEXT_SCHEMA = cv.Schema(
         cv.Optional(CONF_COLOR, default="255,0,0"): cv.templatable(cv.string),
         cv.Optional(CONF_ALIGN, default="center"): cv.enum(ALIGNS),
         cv.Optional(CONF_SPEED, default=1): cv.templatable(cv.int_range(1, 255)),
-        cv.Optional(CONF_SIZE, default=0): cv.templatable(cv.int_range(0, 20)),
+        cv.Optional(CONF_SIZE, default=0): cv.templatable(cv.int_range(0, 8)),
     }
 )
 
@@ -198,10 +210,10 @@ SET_BRIGHTNESS_SCHEMA = cv.Schema(
     {
         cv.GenerateID(CONF_TFLED_ID): cv.use_id(TFLedComponent),
         # The panel's brightness scale is 0..15 (verified on the panel: 15 is the maximum).
-    cv.Required(CONF_VALUE): cv.templatable(cv.int_range(0, 15)),
+        cv.Required(CONF_VALUE): cv.templatable(cv.int_range(0, 15)),
         cv.Optional(CONF_MODE, default=-1): cv.templatable(cv.int_range(-1, 255)),
         cv.Optional(CONF_WINDOWS, default=""): cv.templatable(cv.string),
-    cv.Optional(CONF_CLEAR_WINDOWS, default=False): cv.boolean,
+        cv.Optional(CONF_CLEAR_WINDOWS, default=False): cv.boolean,
     }
 )
 

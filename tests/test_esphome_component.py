@@ -9,13 +9,15 @@ import re
 import shutil
 import struct
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
 REPO = Path(__file__).resolve().parent.parent
-COMPONENT = REPO / "components" / "tfled"
+COMPONENT = REPO / "esphome" / "components" / "tfled"
 HARNESS = REPO / "tests" / "esphome_image_test.cpp"
+PROTOCOL_HARNESS = REPO / "tests" / "tfled_protocol_test.cpp"
 
 LIT = 0x32
 PLANES = 3
@@ -252,3 +254,151 @@ def test_font_table_is_complete():
     """The component needs a glyph for every printable ASCII character."""
     assert len(FONT) == 95
     assert all(len(glyph) == 8 for glyph in FONT)
+
+
+# ---------- the protocol helpers (esphome/components/tfled/tfled_protocol.h) ----------
+
+
+def build_reply(status, payload=b""):
+    """A reply of the panel: [len16][0x0a][0][status][payload][counter][sum16]."""
+    n = len(payload) + 12
+    buf = bytearray(n)
+    buf[0:2] = n.to_bytes(2, "little")
+    buf[2] = 0x0A
+    buf[3] = 0
+    buf[4] = status
+    buf[8 : 8 + len(payload)] = payload
+    buf[n - 2 : n] = sum(buf[: n - 2]).to_bytes(2, "little")
+    return bytes(buf)
+
+
+@pytest.fixture(scope="module")
+def native_protocol(tmp_path_factory):
+    """Compile the protocol helpers of the component natively."""
+    cxx = compiler()
+    if cxx is None:
+        pytest.skip("no C++ compiler found")
+    out = tmp_path_factory.mktemp("tfled_protocol") / "tfled_protocol_test"
+    cmd = [
+        cxx,
+        "-std=c++17",
+        "-O1",
+        "-I",
+        str(COMPONENT),
+        str(PROTOCOL_HARNESS),
+        "-o",
+        str(out),
+    ]
+    result = subprocess.run(cmd, capture_output=True, text=True)
+    if result.returncode != 0:
+        pytest.fail(f"the native build failed:\n{result.stderr}")
+    return out
+
+
+def run_protocol(binary, *args):
+    result = subprocess.run(
+        [str(binary), *[str(a) for a in args]], capture_output=True, text=True, check=True
+    )
+    return result.stdout.strip()
+
+
+def test_protocol_frame_matches_python(native_protocol):
+    """The C++ frame has to be the same as the one of tfled/protocol.py."""
+    sys.path.insert(0, str(REPO))
+    from tfled import protocol as p
+
+    payload = bytes(range(16))
+    for cmd, a1, a2, addr, counter, bl in (
+        (0x12, 0, 0, 1, 6, 8),
+        (0x14, 0, 0, 1, 7, 15),
+        (0x13, 0, 0, 0x1234, 200, 11),
+    ):
+        got = run_protocol(
+            native_protocol, "frame", cmd, a1, a2, addr, counter, bl, payload.hex()
+        )
+        assert got == p.frame(cmd, a1, a2, addr, payload, counter=counter, bl=bl).hex()
+
+
+def test_protocol_reply_matches_python(native_protocol):
+    """The C++ reply parser has to read what tfled/protocol.py reads."""
+    sys.path.insert(0, str(REPO))
+    from tfled import protocol as p
+
+    payload = b"hello"
+    reply = build_reply(0, payload)
+    parsed = p.parse_reply(reply)
+    assert parsed.status == 0 and parsed.payload == payload
+
+    assert run_protocol(native_protocol, "reply", reply.hex()) == f"ok 0 {payload.hex()}"
+    # a byte in front of the reply: the parser has to find the reply anyway
+    assert (
+        run_protocol(native_protocol, "reply", "a5" + reply.hex())
+        == f"ok 0 {payload.hex()}"
+    )
+    # a broken reply is not accepted
+    assert run_protocol(native_protocol, "reply", "a5" + reply[:-2].hex() + "ffff") == "invalid"
+    # a header that looks right but is not complete must not hide the reply behind it
+    fake = "40000a00"  # length 64, 0x0a, 0 - but the frame is not there
+    assert run_protocol(native_protocol, "reply", fake + reply.hex()) == f"ok 0 {payload.hex()}"
+
+
+# ---------- the memory of the image builder ----------
+
+
+@pytest.fixture(scope="module")
+def native_asan(tmp_path_factory):
+    """Compile the image builder with the address sanitizer."""
+    cxx = compiler()
+    if cxx is None:
+        pytest.skip("no C++ compiler found")
+    out = tmp_path_factory.mktemp("tfled_asan") / "tfled_image_test"
+    cmd = [
+        cxx,
+        "-std=c++17",
+        "-O1",
+        "-g",
+        "-fsanitize=address",
+        "-I",
+        str(COMPONENT),
+        str(HARNESS),
+        str(COMPONENT / "tfled_image.cpp"),
+        "-o",
+        str(out),
+    ]
+    result = subprocess.run(cmd, capture_output=True, text=True)
+    if result.returncode != 0:
+        pytest.fail(f"the native build failed:\n{result.stderr}")
+    return out
+
+
+@pytest.mark.parametrize(
+    "text,scale",
+    [
+        ("A" * 255, 0),
+        ("A" * 255, 1),
+        ("A" * 255, 4),
+        ("A" * 4096, 2),
+        ("", 1),
+    ],
+)
+def test_image_builder_is_memory_safe(native_asan, tmp_path, text, scale):
+    """A long text must not write past the buffer (the width of the text used to wrap)."""
+    out = tmp_path / "image.bin"
+    result = subprocess.run(
+        [
+            str(native_asan),
+            str(out),
+            "128",
+            "32",
+            str(scale),
+            "2",
+            "1",
+            "10",
+            "0x1234",
+            text,
+        ],
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "AddressSanitizer" not in result.stderr

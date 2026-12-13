@@ -13,11 +13,19 @@ from . import CONF_TFLED_ID, TFLedComponent, tfled_ns
 
 DEPENDENCIES = ["tfled"]
 
-TFLedBrightnessNumber = tfled_ns.class_(
-    "TFLedBrightnessNumber", number.Number, cg.Component
-)
+TFLedBrightnessNumber = tfled_ns.class_("TFLedBrightnessNumber", number.Number)
 
-CONFIG_SCHEMA = (
+
+def _validate_number(config):
+    """The panel's scale is 0..15, so the range has to make sense."""
+    if config[CONF_MIN_VALUE] > config[CONF_MAX_VALUE]:
+        raise cv.Invalid("min_value must not be greater than max_value")
+    if config[CONF_STEP] <= 0:
+        raise cv.Invalid("step must be greater than zero")
+    return config
+
+
+CONFIG_SCHEMA = cv.All(
     number.number_schema(TFLedBrightnessNumber)
     .extend(
         {
@@ -26,7 +34,8 @@ CONFIG_SCHEMA = (
             cv.Optional(CONF_MAX_VALUE, default=15): cv.float_range(min=0, max=15),
             cv.Optional(CONF_STEP, default=1): cv.positive_float,
         }
-    )
+    ),
+    _validate_number,
 )
 
 
