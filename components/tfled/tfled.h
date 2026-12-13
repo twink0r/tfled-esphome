@@ -20,11 +20,13 @@
 #include "esphome/core/automation.h"
 #include "esphome/core/component.h"
 #include "esphome/core/helpers.h"
+#include "esphome/core/log.h"
 #include "esphome/components/uart/uart.h"
 #include "esphome/components/light/light_output.h"
 #include "esphome/components/text_sensor/text_sensor.h"
 #include "esphome/components/text/text.h"
 #include "esphome/components/number/number.h"
+#include "esphome/components/select/select.h"
 
 #include <functional>
 #include <random>
@@ -64,6 +66,8 @@ struct TFLedStatus {
   std::string to_string() const;
 };
 
+class TFLedBrightnessSelect;
+
 class TFLedComponent : public PollingComponent, public uart::UARTDevice {
  public:
   TFLedComponent() = default;
@@ -87,7 +91,8 @@ class TFLedComponent : public PollingComponent, public uart::UARTDevice {
   bool read_status(TFLedStatus *status);
   // Brightness: rewrite the device block with the lightercfg bytes changed (cmd 0x20, mask 2).
   // mode < 0 keeps the stored mode.  The panel needs ~1.5 s to apply the new level.
-  bool set_brightness(uint8_t value, int mode, const std::vector<TFLedWindow> &windows);
+  bool set_brightness(uint8_t value, int mode, const std::vector<TFLedWindow> &windows,
+                     bool clear_windows = false);
   // Power schedule (cmd 0x24): state 0/1, mode 1 = manual / 2 = timed, minutes since midnight.
   bool set_schedule(uint8_t state, uint8_t mode, uint16_t start_min, uint16_t end_min,
                     const std::vector<std::pair<uint16_t, uint16_t>> &windows);
@@ -106,6 +111,14 @@ class TFLedComponent : public PollingComponent, public uart::UARTDevice {
   void set_device_addr(uint8_t addr) { this->device_addr_ = addr; }
   bool connected() const { return this->connected_; }
   void set_status_sensor(text_sensor::TextSensor *sensor) { this->status_sensor_ = sensor; }
+
+  // The brightness entity mirrors the panel: Home Assistant then shows the real
+  // level instead of "unknown", and the light entity can no longer blank the sign.
+  void set_number(number::Number *number) { this->number_ = number; }
+  /// The dropdown with the brightness levels.
+  void set_select(TFLedBrightnessSelect *select) { this->select_ = select; }
+  /// Tell Home Assistant what the panel is actually doing.
+  void publish_brightness(uint8_t level);
 
   // Long running work (an upload takes seconds) is queued and done in loop(), so the service
   // call returns immediately and the ESPHome main loop keeps running.
@@ -132,6 +145,8 @@ class TFLedComponent : public PollingComponent, public uart::UARTDevice {
   std::mt19937 rng_{std::random_device{}()};
   std::vector<std::function<void()>> jobs_;
   text_sensor::TextSensor *status_sensor_{nullptr};
+  number::Number *number_{nullptr};
+  TFLedBrightnessSelect *select_{nullptr};
 };
 
 // ---------- helpers shared by the actions ----------
@@ -177,6 +192,33 @@ template<typename... Ts> class TFLedSendTextAction : public Action<Ts...>, publi
   uint8_t align_{TFLED_ALIGN_CENTER};
 };
 
+// Hex string ("aabbcc") to bytes.  Used by tfled.send_program, which takes the
+// program image as text so it can travel through an API service.
+inline std::vector<uint8_t> tfled_parse_hex(const std::string &text) {
+  std::vector<uint8_t> out;
+  int hi = -1;
+  for (char c : text) {
+    if (c == ' ' || c == '\n' || c == '\r' || c == '\t')
+      continue;
+    int v;
+    if (c >= '0' && c <= '9')
+      v = c - '0';
+    else if (c >= 'a' && c <= 'f')
+      v = c - 'a' + 10;
+    else if (c >= 'A' && c <= 'F')
+      v = c - 'A' + 10;
+    else
+      continue;
+    if (hi < 0) {
+      hi = v;
+    } else {
+      out.push_back((uint8_t) ((hi << 4) | v));
+      hi = -1;
+    }
+  }
+  return out;
+}
+
 template<typename... Ts> class TFLedSendImageAction : public Action<Ts...>, public Parented<TFLedComponent> {
  public:
   TEMPLATABLE_BYTES(image)
@@ -190,11 +232,35 @@ template<typename... Ts> class TFLedSendImageAction : public Action<Ts...>, publ
   }
 };
 
+// Sends a finished device program image that arrives as a hex string, so the
+// program is not compiled into the firmware.
+template<typename... Ts> class TFLedSendProgramAction : public Action<Ts...>, public Parented<TFLedComponent> {
+ public:
+  TEMPLATABLE_VALUE(std::string, image)
+
+  void play(const Ts &...x) override {
+    auto parent = this->parent_;
+    if (parent == nullptr)
+      return;
+    auto hex = this->image_.value(x...);
+    parent->enqueue([parent, hex]() {
+      const auto bytes = tfled_parse_hex(hex);
+      if (bytes.empty()) {
+        ESP_LOGW("tfled", "the program image is empty");
+        return;
+      }
+      parent->send_image(bytes, 0);
+    });
+  }
+};
+
 template<typename... Ts> class TFLedSetBrightnessAction : public Action<Ts...>, public Parented<TFLedComponent> {
  public:
   TEMPLATABLE_VALUE(uint8_t, value)
   TEMPLATABLE_VALUE(int, mode)
   TEMPLATABLE_VALUE(std::string, windows)
+  /// Clear the brightness windows of the panel (they can override the manual level).
+  void set_clear_windows(bool clear) { this->clear_windows_ = clear; }
 
   void play(const Ts &...x) override {
     auto parent = this->parent_;
@@ -203,9 +269,28 @@ template<typename... Ts> class TFLedSetBrightnessAction : public Action<Ts...>, 
     uint8_t value = this->value_.value(x...);
     int mode = this->mode_.value_or(x..., -1);
     std::string windows = this->windows_.value_or(x..., std::string());
-    parent->enqueue([parent, value, mode, windows]() {
-      parent->set_brightness(value, mode, tfled_parse_windows(windows));
+    const bool clear_windows = this->clear_windows_;
+    parent->enqueue([parent, value, mode, windows, clear_windows]() {
+      parent->set_brightness(value, mode, tfled_parse_windows(windows), clear_windows);
     });
+  }
+
+ protected:
+  bool clear_windows_{false};
+};
+
+// Diagnostic: writes the brightness byte as given, without the 0..15 limit of the
+// panel.  Used to find out what the controller does with values above 15.
+template<typename... Ts> class TFLedSetRawBrightnessAction : public Action<Ts...>, public Parented<TFLedComponent> {
+ public:
+  TEMPLATABLE_VALUE(uint8_t, value)
+
+  void play(const Ts &...x) override {
+    auto parent = this->parent_;
+    if (parent == nullptr)
+      return;
+    uint8_t value = this->value_.value(x...);
+    parent->enqueue([parent, value]() { parent->set_brightness(value, -1, {}); });
   }
 };
 
@@ -272,6 +357,29 @@ class TFLedLight : public light::LightOutput, public Component, public Parented<
  public:
   light::LightTraits get_traits() override;
   void write_state(light::LightState *state) override;
+
+
+ protected:
+  // The first write_state() call is the state ESPHome restores at boot (off by
+  // default).  Writing that to the panel would set brightness 0 and blank the
+  // sign, so the first call is ignored and only real changes are written.
+  bool first_write_ = true;
+  int last_level_ = -1;
+};
+
+// ---------- brightness select ----------
+
+// A dropdown with the brightness levels.  The option list is read as "level by
+// position": option 0 is level 0, option 1 is level 1 and so on.
+class TFLedBrightnessSelect : public select::Select, public Component, public Parented<TFLedComponent> {
+ public:
+  void control(const std::string &value) override;
+
+  void set_parent(TFLedComponent *parent) {
+    Parented<TFLedComponent>::set_parent(parent);
+    if (parent != nullptr)
+      parent->set_select(this);
+  }
 };
 
 // ---------- status text sensor ----------
@@ -315,6 +423,13 @@ class TFLedMessageText : public text::Text, public Parented<TFLedComponent> {
 };
 
 class TFLedBrightnessNumber : public number::Number, public Parented<TFLedComponent> {
+ public:
+  void set_parent(TFLedComponent *parent) {
+    Parented<TFLedComponent>::set_parent(parent);
+    if (parent != nullptr)
+      parent->set_number(this);
+  }
+
  protected:
   void control(float value) override;
 };

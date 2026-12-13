@@ -7,6 +7,7 @@ Services (all of them queue the work, so the call returns at once):
 
     tfled.send_text     text, effect, color, align, speed, size
     tfled.send_image    a device program image (the format tfled/image.py writes)
+    tfled.send_program  a device program image as a hex string (runtime upload, nothing compiled in)
     tfled.set_brightness  value, mode, windows
     tfled.set_schedule    state, mode, start_min, end_min, windows
     tfled.set_date        days or date
@@ -21,6 +22,7 @@ from esphome.const import CONF_ID
 
 CODEOWNERS = ["@akarl"]
 DEPENDENCIES = ["uart"]
+AUTO_LOAD = ["light", "text_sensor", "text", "number", "select"]
 
 CONF_ADDRESS = "address"
 CONF_TFLED_ID = "tfled_id"
@@ -34,6 +36,7 @@ CONF_SIZE = "size"
 CONF_VALUE = "value"
 CONF_MODE = "mode"
 CONF_WINDOWS = "windows"
+CONF_CLEAR_WINDOWS = "clear_windows"
 CONF_STATE = "state"
 CONF_START_MIN = "start_min"
 CONF_END_MIN = "end_min"
@@ -47,8 +50,12 @@ TFLedComponent = tfled_ns.class_(
 )
 TFLedSendTextAction = tfled_ns.class_("TFLedSendTextAction", automation.Action)
 TFLedSendImageAction = tfled_ns.class_("TFLedSendImageAction", automation.Action)
+TFLedSendProgramAction = tfled_ns.class_("TFLedSendProgramAction", automation.Action)
 TFLedSetBrightnessAction = tfled_ns.class_(
     "TFLedSetBrightnessAction", automation.Action
+)
+TFLedSetRawBrightnessAction = tfled_ns.class_(
+    "TFLedSetRawBrightnessAction", automation.Action
 )
 TFLedSetScheduleAction = tfled_ns.class_("TFLedSetScheduleAction", automation.Action)
 TFLedSetDateAction = tfled_ns.class_("TFLedSetDateAction", automation.Action)
@@ -146,12 +153,55 @@ async def tfled_send_image_to_code(config, action_id, template_arg, args):
     return var
 
 
+SEND_PROGRAM_SCHEMA = cv.Schema(
+    {
+        cv.GenerateID(CONF_TFLED_ID): cv.use_id(TFLedComponent),
+        cv.Required(CONF_IMAGE): cv.templatable(cv.string),
+    }
+)
+
+
+@automation.register_action(
+    "tfled.send_program", TFLedSendProgramAction, SEND_PROGRAM_SCHEMA, synchronous=True
+)
+async def tfled_send_program_to_code(config, action_id, template_arg, args):
+    var = cg.new_Pvariable(action_id, template_arg)
+    await cg.register_parented(var, config[CONF_TFLED_ID])
+    cg.add(var.set_image(await cg.templatable(config[CONF_IMAGE], args, cg.std_string)))
+    return var
+
+
+RAW_BRIGHTNESS_SCHEMA = cv.Schema(
+    {
+        cv.GenerateID(CONF_TFLED_ID): cv.use_id(TFLedComponent),
+        # The panel's scale is 0..15; this action deliberately allows more so the
+        # behaviour above 15 can be checked on the hardware.
+        cv.Required(CONF_VALUE): cv.templatable(cv.int_range(0, 255)),
+    }
+)
+
+
+@automation.register_action(
+    "tfled.set_raw_brightness",
+    TFLedSetRawBrightnessAction,
+    RAW_BRIGHTNESS_SCHEMA,
+    synchronous=True,
+)
+async def tfled_set_raw_brightness_to_code(config, action_id, template_arg, args):
+    var = cg.new_Pvariable(action_id, template_arg)
+    await cg.register_parented(var, config[CONF_TFLED_ID])
+    cg.add(var.set_value(await cg.templatable(config[CONF_VALUE], args, cg.uint8)))
+    return var
+
+
 SET_BRIGHTNESS_SCHEMA = cv.Schema(
     {
         cv.GenerateID(CONF_TFLED_ID): cv.use_id(TFLedComponent),
-        cv.Required(CONF_VALUE): cv.templatable(cv.int_range(0, 255)),
+        # The panel's brightness scale is 0..15 (verified on the panel: 15 is the maximum).
+    cv.Required(CONF_VALUE): cv.templatable(cv.int_range(0, 15)),
         cv.Optional(CONF_MODE, default=-1): cv.templatable(cv.int_range(-1, 255)),
         cv.Optional(CONF_WINDOWS, default=""): cv.templatable(cv.string),
+    cv.Optional(CONF_CLEAR_WINDOWS, default=False): cv.boolean,
     }
 )
 
@@ -168,6 +218,7 @@ async def tfled_set_brightness_to_code(config, action_id, template_arg, args):
     cg.add(var.set_value(await cg.templatable(config[CONF_VALUE], args, cg.uint8)))
     cg.add(var.set_mode(await cg.templatable(config[CONF_MODE], args, cg.int_)))
     cg.add(var.set_windows(await cg.templatable(config[CONF_WINDOWS], args, cg.std_string)))
+    cg.add(var.set_clear_windows(config[CONF_CLEAR_WINDOWS]))
     return var
 
 

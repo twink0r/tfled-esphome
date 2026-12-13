@@ -10,12 +10,15 @@ The component covers the same commands as the Python CLI and the desktop app:
 |---------|---------|--------------|
 | `tfled.send_text` | 0x14/0x13/0x15 | renders text with the built-in 8x8 font and replaces the stored program |
 | `tfled.send_image` | 0x14/0x13/0x15 | uploads a device program image (hex string) |
+| `tfled.send_program` | 0x14/0x13/0x15 | uploads a device program image given as a hex string (runtime, nothing compiled in) |
 | `tfled.set_brightness` | 0x20 (mask 2) | rewrites the device block with a new level |
 | `tfled.set_schedule` | 0x24 | the 24-byte sleepcfg block (power on/off windows) |
 | `tfled.set_date` | 0x25 | the controller date (days since 1970-01-01) |
 | `tfled.get_status` | 0x21 | reads the device block and publishes it to the status sensor |
 
-Plus a `light` platform (brightness) and a `text_sensor` platform (the decoded device block).
+Plus a `light` platform (brightness), a `text_sensor` platform (the decoded device block), a
+`number` platform (the brightness level 0..15) and a `select` platform (the same as a
+dropdown: the option list is read as "level by position", so the first option is level 0).
 
 ## Files
 
@@ -23,6 +26,8 @@ Plus a `light` platform (brightness) and a `text_sensor` platform (the decoded d
 |------|---------|
 | `__init__.py` | the component, the services |
 | `light/__init__.py` | the light platform |
+| `number/__init__.py` | the brightness number (0..15) |
+| `select/__init__.py` | the brightness dropdown (the option list is read as "level by position") |
 | `text_sensor/__init__.py` | the status text sensor |
 | `tfled.h` / `tfled.cpp` | the component, the actions, the light, the sensor |
 | `tfled_image.h` / `tfled_image.cpp` | the program-image builder (no ESPHome dependency) |
@@ -73,8 +78,8 @@ external_components:
 
 uart:
   id: my_uart
-  tx_pin: GPIO17
-  rx_pin: GPIO16
+  tx_pin: GPIO26   # to the sign's RX
+  rx_pin: GPIO25   # from the sign's TX
   baud_rate: 57600
 
 tfled:
@@ -129,6 +134,11 @@ button:
 
 `tfled.send_image`: `image`, the device program image as a hex string (the format
 `tfled/image.py` writes, not a PNG).
+
+`tfled.send_program`: `image`, the same program image as a hex string. It exists so the
+program can arrive at runtime: the YAML below exposes it as the API service
+`send_program`, and the host pushes any program to the board with
+`tfled push FILE --host led-panel.local` (see the repo README).
 
 All services queue their work: the call returns at once and the transfer runs in the background,
 so the ESPHome main loop keeps running.

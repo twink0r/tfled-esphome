@@ -5,12 +5,18 @@
 # pin 2), GND -> DB9 pin 5.  A bare ESP32 is 3.3 V TTL; the DB9 is RS232, so a level shifter
 # (MAX232 / SN75176) is needed unless the controller already accepts TTL on those pins.
 #
-# Secrets: copy secrets.yaml.example to secrets.yaml and fill it in.
+# Secrets: copy secrets.yaml.example to secrets.yaml and fill it in.  Home Assistant:
+# put the same keys in /config/esphome/secrets.yaml (ESPHome add-on) or inline them.
 
 substitutions:
   device_name: led-sign
-  uart_tx_pin: GPIO17   # to the sign's RX
-  uart_rx_pin: GPIO16   # from the sign's TX
+  # GPIO16/17 are bridged on this ESP-WROOM-32 board (TX echoes into RX with
+  # nothing wired).  With the MAX3232 in front of the controller the sign's
+  # TX lands on GPIO25 and its RX on GPIO26 - the other way round only noise
+  # comes back (verified on the panel, 2026-12-13).  Swap the two if your
+  # wiring is the other way round.
+  uart_tx_pin: GPIO26   # to the sign's RX
+  uart_rx_pin: GPIO25   # from the sign's TX
 
 esphome:
   name: ${device_name}
@@ -32,12 +38,30 @@ wifi:
   password: !secret wifi_password
 
 api:
+  # Same encryption key the board already runs with, so Home Assistant and the
+  # ESPHome Device Builder keep working after a reflash.
   encryption:
-    key: !secret api_key
+    key: !secret encryption_key
+  # Runtime program upload: the host sends a finished device program image as
+  # hex, the board uploads it to the panel.  Nothing about the program is
+  # compiled into the firmware.
+  services:
+    - service: send_program
+      variables:
+        image: string
+      then:
+        - tfled.send_program:
+            image: !lambda |-
+              return std::string(image);
+            tfled_id: sign
 
 ota:
   - platform: esphome
     password: !secret ota_password
+
+logger:
+  # logs go to UART0 (the USB serial), the sign sits on UART2 (GPIO25/26)
+  level: DEBUG
 
 uart:
   id: sign_uart
@@ -102,8 +126,33 @@ number:
     id: sign_brightness
     name: "LED Sign Brightness"
     min_value: 0
-    max_value: 255
+    max_value: 15      # the panel's scale is 0..15
     step: 1
+    tfled_id: sign
+
+# A dropdown with the brightness levels: the option list is read as "level by
+# position", so option 0 is level 0 ("Off"), option 1 is level 1 and so on.
+select:
+  - platform: tfled
+    id: sign_brightness_select
+    name: "LED Sign Brightness Level"
+    options:
+      - "Off"
+      - "1"
+      - "2"
+      - "3"
+      - "4"
+      - "5"
+      - "6"
+      - "7"
+      - "8"
+      - "9"
+      - "10"
+      - "11"
+      - "12"
+      - "13"
+      - "14"
+      - "15"
     tfled_id: sign
 
 button:
@@ -148,4 +197,28 @@ button:
     name: "Refresh panel status"
     on_press:
       - tfled.get_status:
+          tfled_id: sign
+
+  # Diagnostic buttons: the panel's brightness scale is 0..15, these write the
+  # byte as given so the behaviour above 15 can be watched on the panel.
+  - platform: template
+    id: set_schedule_always_on
+    name: "Schedule always on"
+    on_press:
+      - tfled.set_schedule:
+          state: 1
+          mode: 1
+          start_min: 0
+          end_min: 0
+          tfled_id: sign
+
+  - platform: template
+    id: set_schedule_shop_hours
+    name: "Schedule 8-18"
+    on_press:
+      - tfled.set_schedule:
+          state: 1
+          mode: 2
+          start_min: 480
+          end_min: 1080
           tfled_id: sign

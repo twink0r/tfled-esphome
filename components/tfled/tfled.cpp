@@ -12,6 +12,7 @@
 #include "tfled.h"
 
 #include "esphome/core/hal.h"
+#include "esphome/core/application.h"
 #include "esphome/core/log.h"
 
 #include <cstdio>
@@ -196,6 +197,16 @@ bool TFLedComponent::send_and_wait(const std::vector<uint8_t> &packet, std::vect
   const uint16_t total = (uint16_t) (header[0] | (header[1] << 8));
   if (total < 12 || total > 1024) {
     ESP_LOGW(TAG, "bad reply length %u", (unsigned) total);
+    // Dump what came back so the wire problem can be told apart from a
+    // protocol problem: our own frame echoed back looks completely random.
+    char hex[80];
+    size_t n = 0;
+    hex[0] = 0;
+    uint8_t c;
+    while (n < 24 && this->available() > 0 && this->read_byte(&c)) {
+      n += snprintf(hex + n, sizeof(hex) - n, "%02x ", c);
+    }
+    ESP_LOGW(TAG, "reply bytes: %02x %02x | %s", header[0], header[1], hex);
     return false;
   }
 
@@ -344,7 +355,8 @@ bool TFLedComponent::read_status(TFLedStatus *status) {
   return true;
 }
 
-bool TFLedComponent::set_brightness(uint8_t value, int mode, const std::vector<TFLedWindow> &windows) {
+bool TFLedComponent::set_brightness(uint8_t value, int mode, const std::vector<TFLedWindow> &windows,
+                                    bool clear_windows) {
   if (!this->ping())
     return false;
   std::vector<uint8_t> blk;
@@ -366,6 +378,17 @@ bool TFLedComponent::set_brightness(uint8_t value, int mode, const std::vector<T
     blk[off + 3] = (uint8_t) (w.end >> 8);
     blk[off + 4] = w.value;
   }
+  if (clear_windows) {
+    // An unused window is marked with 0x8000 in its start time.
+    for (size_t i = 0; i < 6; i++) {
+      const size_t off = 0x52 + 5 * i;
+      blk[off] = 0x00;
+      blk[off + 1] = 0x80;
+      blk[off + 2] = 0x00;
+      blk[off + 3] = 0x00;
+      blk[off + 4] = 0x00;
+    }
+  }
   // The whole block goes back to the device, the lightercfg bytes are the ones we changed.
   if (!this->call(0x20, blk, 0x02, 0, -1, nullptr, 1000)) {
     ESP_LOGW(TAG, "the brightness write failed");
@@ -373,6 +396,7 @@ bool TFLedComponent::set_brightness(uint8_t value, int mode, const std::vector<T
   }
   // The panel needs a moment to apply the new level.
   this->busy_until_ = millis() + 1500;
+  this->publish_brightness(value);
   ESP_LOGI(TAG, "brightness set to %u (mode %d)", (unsigned) value, mode);
   return true;
 }
@@ -427,7 +451,9 @@ bool TFLedComponent::send_image(const std::vector<uint8_t> &image, uint32_t max_
     return false;
 
   std::vector<uint8_t> begin(8, 0);
-  const uint32_t max_bytes = max_frame_bytes == 0 ? image.size() : max_frame_bytes;
+  // max_frame_bytes == 0 means "ask the panel": the first field of the 0x14 payload
+  // is the size of one frame (width * height * 3 bits), not the size of the program.
+  const uint32_t max_bytes = max_frame_bytes != 0 ? max_frame_bytes : tfled_frame_bytes(this->width_, this->height_);
   for (int i = 0; i < 4; i++) {
     begin[i] = (uint8_t) ((max_bytes >> (8 * i)) & 0xFF);
     begin[4 + i] = (uint8_t) ((image.size() >> (8 * i)) & 0xFF);
@@ -451,6 +477,9 @@ bool TFLedComponent::send_image(const std::vector<uint8_t> &image, uint32_t max_
       break;
     }
     delay(30);
+    // A long upload must not trip the task watchdog: the panel needs about 30 ms
+    // per 128-byte chunk, so a 10 kB program takes seconds.
+    App.feed_wdt();
   }
 
   std::vector<uint8_t> end(8, 0);
@@ -500,7 +529,15 @@ void TFLedComponent::process_jobs() {
   job();
 }
 
+void TFLedComponent::publish_brightness(uint8_t level) {
+  if (this->number_ != nullptr)
+    this->number_->publish_state((float) level);
+  if (this->select_ != nullptr && level < this->select_->size())
+    this->select_->publish_state((size_t) level);
+}
+
 void TFLedComponent::publish_status(const TFLedStatus &status) {
+  this->publish_brightness(status.brightness);
   if (this->status_sensor_ == nullptr)
     return;
   this->status_sensor_->publish_state(status.to_string());
@@ -553,7 +590,20 @@ void TFLedLight::write_state(light::LightState *state) {
   // The sign carries the brightness in the device block; 0 turns the panel off.
   const float brightness = state->current_values.get_brightness();
   const bool on = state->current_values.is_on();
-  const uint8_t level = on ? (uint8_t) (brightness * 255.0f + 0.5f) : 0;
+  // The panel's brightness scale is 0..15, not 0..255.
+  const uint8_t level = on ? (uint8_t) (brightness * 15.0f + 0.5f) : 0;
+  if (level == 0) {
+    // "off" would blank the sign; the brightness is a panel setting, so leave it alone.
+    return;
+  }
+  if (this->first_write_) {
+    // boot-time restore, not a user command
+    this->first_write_ = false;
+    return;
+  }
+  if ((int) level == this->last_level_)
+    return;
+  this->last_level_ = level;
   parent->enqueue([parent, level]() { parent->set_brightness(level, -1, {}); });
 }
 
@@ -577,14 +627,28 @@ void TFLedMessageText::control(const std::string &value) {
   this->publish_state(value);
 }
 
+void TFLedBrightnessSelect::control(const std::string &value) {
+  auto parent = this->parent_;
+  if (parent == nullptr)
+    return;
+  auto index = this->index_of(value);
+  if (!index.has_value()) {
+    ESP_LOGW(TAG, "'%s' is not a brightness option", value.c_str());
+    return;
+  }
+  // The option list is read as "level by position".
+  const uint8_t level = (uint8_t) index.value();
+  parent->enqueue([parent, level]() { parent->set_brightness(level, -1, {}); });
+}
+
 void TFLedBrightnessNumber::control(float value) {
   auto parent = this->parent_;
   if (parent == nullptr)
     return;
   if (value < 0.0f)
     value = 0.0f;
-  if (value > 255.0f)
-    value = 255.0f;
+  if (value > 15.0f)
+    value = 15.0f;
   const uint8_t level = (uint8_t) (value + 0.5f);
   parent->enqueue([parent, level]() { parent->set_brightness(level, -1, {}); });
   this->publish_state(value);

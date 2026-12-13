@@ -1,4 +1,4 @@
-"""Number platform: the value is the brightness level of the panel (0..255).
+"""Number platform: the value is the brightness level of the panel (0..15).
 
 With ESPHome's web_server this is part of the network API of the sign:
     POST /number/<id>/set?value=15
@@ -22,8 +22,8 @@ CONFIG_SCHEMA = (
     .extend(
         {
             cv.GenerateID(CONF_TFLED_ID): cv.use_id(TFLedComponent),
-            cv.Optional(CONF_MIN_VALUE, default=0): cv.float_range(min=0, max=255),
-            cv.Optional(CONF_MAX_VALUE, default=255): cv.float_range(min=0, max=255),
+            cv.Optional(CONF_MIN_VALUE, default=0): cv.float_range(min=0, max=15),
+            cv.Optional(CONF_MAX_VALUE, default=15): cv.float_range(min=0, max=15),
             cv.Optional(CONF_STEP, default=1): cv.positive_float,
         }
     )
